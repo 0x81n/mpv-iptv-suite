@@ -1,0 +1,21 @@
+# 用户个人订阅链接、本地缓存与播放记录（请勿提交到公开仓库）
+script-opts/iptv_sources.txt
+scripts/mpv_iptv_menu/_cache/
+
+# 本机 mpv 个人配置与字体配置
+mpv.conf
+fonts.conf
+
+# Python 字节码与运行时临时文件
+__pycache__/
+*.py[cod]
+*$py.class
+*.log
+*.port
+*.tmp
+
+# 编辑器与系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

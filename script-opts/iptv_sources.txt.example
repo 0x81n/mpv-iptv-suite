@@ -1,0 +1,14 @@
+# IPTV 远程订阅列表模板
+# 请复制本文件为同目录下的 iptv_sources.txt 后再填入真实订阅：
+#   script-opts/iptv_sources.txt
+#
+# 格式说明（每行一条）：
+#   订阅名称 | 订阅链接
+#   订阅名称 | 订阅链接 | direct   （强制直连，适合局域网 / udpxy / 内网直连源）
+#   订阅名称 | 订阅链接 | proxy    （强制走代理）
+# 不写第 3 列则自动继承 script-opts/mpv_iptv_menu.conf 中的 proxy 设置。
+
+# 示例：
+# 主力源 | https://example.com/playlist.m3u
+# 备用源 | https://example.com/backup.m3u8 | proxy
+# 局域网源 | http://192.168.1.1:4022/playlist.m3u | direct

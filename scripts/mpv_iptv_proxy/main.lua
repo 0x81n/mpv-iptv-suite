@@ -63,7 +63,17 @@ local function cancel_reconnect()
 end
 
 local function is_http_url(url)
-    return type(url) == "string" and url:match("^https?://") ~= nil
+    return type(url) == "string" and url:match("^[Hh][Tt][Tt][Pp][Ss]?://") ~= nil
+end
+
+local function is_https_url(url)
+    return type(url) == "string" and url:match("^[Hh][Tt][Tt][Pp][Ss]://") ~= nil
+end
+
+local function url_encode(str)
+    return (tostring(str):gsub("([^%w%-_%.~])", function(c)
+        return string.format("%%%02X", string.byte(c))
+    end))
 end
 
 local function is_hls_url(url)
@@ -205,6 +215,12 @@ local function apply_options(url, port)
     local cur_proxy = mp.get_property("http-proxy") or ""
     if port and cur_proxy == "" then
         mp.set_property("file-local-options/http-proxy", "http://127.0.0.1:" .. tostring(port))
+        if is_https_url(url) then
+            -- Rewrite https:// entry to local HTTP endpoint so proxy can unwrap TLS,
+            -- rewrite M3U8 playlists, prefetch segments, and emit monitor events.
+            local open_url = string.format("http://127.0.0.1:%d/__open?url=%s", port, url_encode(url))
+            mp.set_property("stream-open-filename", open_url)
+        end
     end
 
     -- Minimal buffering & timeout options (for empty mpv.conf)
@@ -257,7 +273,6 @@ mp.add_hook("on_load", 50, function(hook)
         active_is_hls = false
         pending_reconnect_title = nil
         reconnect_target_url = nil
-    internal_reload_url = nil
         internal_reload_url = nil
         retry_count = 0
         played_ok = false

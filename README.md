@@ -2,8 +2,8 @@
 
 一套跨平台（Windows / macOS / Linux）、零第三方 Python 依赖的 [mpv](https://mpv.io/) IPTV 插件组合：
 
-- **`scripts/mpv_iptv_menu`**：多订阅 M3U 频道管理与选台抽屉（支持分组浏览、多关键字与中文输入法实时搜索、收藏/最近观看、`全部`/分源标签页切换、一键复制频道地址、后台同步缓存）。
-- **`scripts/mpv_iptv_proxy`**：内置本地 HTTP/HLS 加速代理（支持 `.m3u8` 重写与分片预取、MPEG-TS / udpxy `/rtp/...` 直播流监控、局域网地址直连绕过上游代理、断线自动重连，以及 `F10` OSD 实时面板与 `Alt+o` 网页监控台）。
+- `scripts/mpv_iptv_menu`：多订阅 M3U 频道管理与选台抽屉（支持分组浏览、多关键字与中文输入法实时搜索、收藏/最近观看、`全部`/分源标签页切换、一键复制频道地址、后台同步缓存）。
+- `scripts/mpv_iptv_proxy`：内置本地 HTTP/HLS 加速代理（支持 `.m3u8` 重写与分片预取、MPEG-TS / udpxy `/rtp/...` 直播流监控、局域网地址直连绕过上游代理、断线自动重连，以及 `F10` OSD 实时面板与 `Alt+o` 网页监控台）。
 
 两个插件既可联合使用，也可单独启用。
 
@@ -48,15 +48,15 @@ script-opts/iptv_sources.txt.example  ->  script-opts/iptv_sources.txt
 - 第 2 列：M3U / M3U8 订阅链接（支持 `http://`、`https://`，也支持本地文件路径）
 - 第 3 列（可选）：`proxy`（强制走代理）或 `direct`（强制直连）；省略时自动跟随 `mpv_iptv_menu.conf` 中的 `proxy` 设置
 
-> 也可以在 mpv 中打开选台菜单后直接按 **`o`**，自动创建模板并用系统默认编辑器打开 `iptv_sources.txt`。
+> 也可以在 mpv 中打开选台菜单后直接按 `o`，自动创建模板并用系统默认编辑器打开 `iptv_sources.txt`。
 
 ### 3. （可选）配置代理
 
 - 如需为播流与拉取订阅指定统一上游代理（如本地路由器或本机代理软件），编辑 `script-opts/mpv_iptv_proxy.conf`：
   - `upstream_proxy=http://127.0.0.1:7890`：手动指定上游 HTTP 代理
   - `upstream_proxy=direct`：强制直连
-  - 留空或保持注释：按 `HLS_PROXY` 环境变量 -> 系统代理 -> `127.0.0.1:7890` -> 直连 自动探测
-- 注意：**不要在 `mpv.conf` 中设置全局 `http-proxy=...`**，以免绕过本地 `mpv_iptv_proxy` 中转代理。
+  - 留空或保持注释：按 `HLS_PROXY` 环境变量 -&gt; 系统代理 -&gt; `127.0.0.1:7890` -&gt; 直连 自动探测
+- 注意：**不要在** `mpv.conf` **中设置全局** `http-proxy=...`，以免绕过本地 `mpv_iptv_proxy` 中转代理。
 - 局域网地址（`127.0.0.1`、`localhost`、`192.168.x.x`、`10.x.x.x`、`172.16-31.x.x`、`*.local` 等）会自动直连，不经过上游代理。
 
 ---
@@ -112,10 +112,18 @@ script-opts/iptv_sources.txt.example  ->  script-opts/iptv_sources.txt
 
 ---
 
-## 注意事项与隐私说明
+## 插件展示
 
-- `script-opts/iptv_sources.txt` 与 `scripts/mpv_iptv_menu/_cache/`（包含 `catalog.json`、`user_data.json`、`sync_progress.json` 与缓存的 `.m3u` 文件）包含个人订阅地址与观看记录，已写入 `.gitignore`，**切勿上传到公开仓库**。
-- `catalog.json` 为本地缓存文件，会在首次启动或按 `Ctrl+r` / `r` 同步时自动按当前设备路径重新生成，无需随仓库分发。
+- 订阅
+
+  ![Image](images/paste-20261129075501.png)
+- 流量监控 
+
+    
+
+    
+
+![Image](images/paste-20261129080237.png)
 
 ---
 

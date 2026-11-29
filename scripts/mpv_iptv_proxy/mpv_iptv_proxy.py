@@ -555,6 +555,8 @@ class Session:
                 return False
             text = data.decode("utf-8", "replace")
             self.set_token_state(final, text)
+            if "#EXT-X-STREAM-INF" in text:
+                self.rewrite(text, final)
 
             sub = ""
             if "#EXT-X-STREAM-INF" in text:
@@ -676,8 +678,12 @@ class Session:
         if not self.refresh(force=True, reason="stale %s" % name):
             return None
         try:
-            ndata, nfinal, _, nreused = fetch_ex(
-                self._rebuild(upstream or name, name, from_seg_host=False), 8, 2, no_cache=True)
+            entry2 = self.upstream_for(name)
+            tgt = (
+                entry2[0] if (entry2 and entry2[1] >= self.token_gen)
+                else self._rebuild(upstream or name, name, from_seg_host=False)
+            )
+            ndata, nfinal, _, nreused = fetch_ex(tgt, 8, 2, no_cache=True)
         except Exception:
             return None
         nraw = ndata.decode("utf-8", "replace")
@@ -1153,11 +1159,25 @@ class Handler(BaseHTTPRequestHandler):
         if p.path == "/__ui":
             return self._send(200, _UI_HTML.encode("utf-8"),
                               "text/html; charset=utf-8", head_only=head_only)
+        if p.path == "/__open":
+            return self._open_url(p.query, head_only=head_only)
         if p.scheme in ("http", "https") and p.netloc:
             if p.hostname in ("127.0.0.1", "localhost") and (p.port or 80) == ACTIVE_PORT:
                 return self._local(p.path, head_only=head_only)
             return self._proxy(p, head_only=head_only)
         return self._local(p.path, head_only=head_only)
+
+    def _open_url(self, query, head_only=False):
+        qs = urllib.parse.parse_qs(query or "", keep_blank_values=False)
+        raw_url = (qs.get("url") or [""])[0].strip()
+        up = urllib.parse.urlsplit(raw_url)
+        scheme = up.scheme.lower()
+        if scheme not in ("http", "https") or not up.netloc:
+            return self._send(400, b"invalid url", "text/plain", head_only=head_only)
+        dest_port = up.port or (443 if scheme == "https" else 80)
+        if up.hostname in ("127.0.0.1", "localhost", "::1") and dest_port == ACTIVE_PORT:
+            return self._send(400, b"loopback rejected", "text/plain", head_only=head_only)
+        return self._proxy(up, head_only=head_only)
 
     def _local(self, path, head_only=False):
         m = LOCAL_RE.match(path)
@@ -1172,11 +1192,15 @@ class Handler(BaseHTTPRequestHandler):
 
         entry = sess.upstream_for(name)
         upstream = entry[0] if entry else None
+        entry_gen = entry[1] if entry else -1
         if upstream is None:
             log("本地请求未登记 %s / %s（map 有 %d 项）" % (sid, name[:44], len(sess.map)))
 
-        if name.endswith(".m3u8") or (upstream and ".m3u8" in upstream):
-            target = sess._rebuild(upstream or name, name, from_seg_host=False)
+        if name.lower().endswith(".m3u8") or (upstream and ".m3u8" in upstream.lower()):
+            target = (
+                upstream if (upstream and entry_gen >= sess.token_gen)
+                else sess._rebuild(upstream or name, name, from_seg_host=False)
+            )
             data = final = None
             reused = False
             need_refresh = False
@@ -1203,9 +1227,12 @@ class Handler(BaseHTTPRequestHandler):
             if data is None:
                 sess.refresh(force=need_refresh, reason="m3u8 %s" % name)
                 try:
-                    data, final, _, reused = fetch_ex(
-                        sess._rebuild(upstream or name, name, from_seg_host=False),
-                        8, 2, no_cache=True)
+                    entry2 = sess.upstream_for(name)
+                    target2 = (
+                        entry2[0] if (entry2 and entry2[1] >= sess.token_gen)
+                        else sess._rebuild(upstream or name, name, from_seg_host=False)
+                    )
+                    data, final, _, reused = fetch_ex(target2, 8, 2, no_cache=True)
                 except Exception as e2:
                     record_event("ERR", name, code=502,
                                  host=urllib.parse.urlsplit(target).netloc,
@@ -1272,12 +1299,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _proxy(self, p, head_only=False):
         url = urllib.parse.urlunsplit(p)
+        req_hdrs = {"Range": self.headers["Range"]} if self.headers.get("Range") else None
         resp = release = final = None
         reused = False
         t0 = time.time()
         for i in range(3):
             try:
-                resp, final, release, reused = _pool.open_stream(url, timeout=10)
+                resp, final, release, reused = _pool.open_stream(url, headers=req_hdrs, timeout=10)
                 break
             except UpstreamHTTPError as e:
                 record_event("RETRY" if (e.code >= 500 and i < 2) else "ERR",
@@ -1300,9 +1328,11 @@ class Handler(BaseHTTPRequestHandler):
         try:
             ctype = resp.getheader("Content-Type", "")
             cl = resp.getheader("Content-Length")
+            crange = resp.getheader("Content-Range")
+            aranges = resp.getheader("Accept-Ranges")
             first = resp.read(65536)
             is_playlist = (
-                ".m3u8" in p.path
+                ".m3u8" in p.path.lower()
                 or "mpegurl" in ctype.lower()
                 or first.lstrip()[:7] == b"#EXTM3U"
             )
@@ -1318,6 +1348,10 @@ class Handler(BaseHTTPRequestHandler):
                 )
                 self.send_response(resp.status)
                 self.send_header("Content-Type", ctype or "application/octet-stream")
+                if crange:
+                    self.send_header("Content-Range", crange)
+                if aranges:
+                    self.send_header("Accept-Ranges", aranges)
                 if cl:
                     self.send_header("Content-Length", cl)
                 else:

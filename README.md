@@ -1,4 +1,4 @@
-# mpv IPTV 套件（选台抽屉 + 本地 HLS/IPTV 加速代理）
+# mpv IPTV 套件（M3U订阅 + 本地 HLS/IPTV 加速代理）
 
 一套跨平台（Windows / macOS / Linux）、零第三方 Python 依赖的 [mpv](https://mpv.io/) IPTV 插件组合，不想折腾其他垃圾播放器的可以来：
 

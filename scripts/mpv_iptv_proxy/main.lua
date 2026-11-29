@@ -253,9 +253,29 @@ local function apply_options(url, port)
         mp.set_property("file-local-options/hwdec", "auto-safe")
     end
     if opts.smooth_motion and (mp.get_property("options/video-sync") or "audio") == "audio" then
+        if platform == "darwin" then
+            if (mp.get_property("options/macos-render-timer") or "callback") == "callback" then
+                mp.set_property("file-local-options/macos-render-timer", "feedback")
+            end
+            if (mp.get_property("options/vulkan-swap-mode") or "auto") == "auto" then
+                mp.set_property("file-local-options/vulkan-swap-mode", "fifo")
+            end
+            if (mp.get_property_number("options/swapchain-depth") or 2) < 3 then
+                mp.set_property("file-local-options/swapchain-depth", "3")
+            end
+            if math.abs((mp.get_property_number("options/audio-buffer") or 0.2) - 0.2) < 0.01 then
+                mp.set_property("file-local-options/audio-buffer", "0.5")
+            end
+            if math.abs((mp.get_property_number("options/video-sync-max-audio-change") or 0.125) - 0.125) < 0.001 then
+                mp.set_property("file-local-options/video-sync-max-audio-change", "0.01")
+            end
+            if (mp.get_property_number("options/autosync") or 0) == 0 then
+                mp.set_property("file-local-options/autosync", "30")
+            end
+        end
         mp.set_property("file-local-options/video-sync", "display-resample")
         mp.set_property("file-local-options/interpolation", "yes")
-        mp.set_property("file-local-options/tscale", "oversample")
+        mp.set_property("file-local-options/tscale", (platform == "darwin") and "mitchell" or "oversample")
     end
 end
 

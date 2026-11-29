@@ -1,6 +1,6 @@
 # mpv IPTV 套件（选台抽屉 + 本地 HLS/IPTV 加速代理）
 
-一套跨平台（Windows / macOS / Linux）、零第三方 Python 依赖的 [mpv](https://mpv.io/) IPTV 插件组合：
+一套跨平台（Windows / macOS / Linux）、零第三方 Python 依赖的 [mpv](https://mpv.io/) IPTV 插件组合，不想折腾其他垃圾播放器的可以来：
 
 - `scripts/mpv_iptv_menu`：多订阅 M3U 频道管理与选台抽屉（支持分组浏览、多关键字与中文输入法实时搜索、收藏/最近观看、`全部`/分源标签页切换、一键复制频道地址、后台同步缓存）。
 - `scripts/mpv_iptv_proxy`：内置本地 HTTP/HLS 加速代理（支持 `.m3u8` 重写与分片预取、MPEG-TS / udpxy `/rtp/...` 直播流监控、局域网地址直连绕过上游代理、断线自动重连，以及 `F10` OSD 实时面板与 `Alt+o` 网页监控台）。

@@ -12,7 +12,8 @@ local options = require("mp.options")
 local opts = {
     upstream_proxy = "",
     prefer_port = 8899,
-    smooth_motion = false,
+    fullscreen = false,
+    lock_window_size = false,
 }
 options.read_options(opts, "mpv_iptv_proxy")
 
@@ -28,6 +29,19 @@ if type(platform) ~= "string" or platform == "" then
     end
 end
 local script_dir = mp.get_script_directory()
+
+if opts.fullscreen and (mp.get_property("options/fullscreen") or "no") == "no" then
+    mp.set_property("options/fullscreen", "yes")
+end
+if opts.lock_window_size and (mp.get_property("options/auto-window-resize") or "yes") == "yes" then
+    mp.set_property("options/auto-window-resize", "no")
+end
+if platform == "darwin" and (mp.get_property("options/vo") or "") == "" then
+    -- macOS mpv gpu-next (macvk) drops to ~31-38 Hz whenever F9/F10 ASS overlays are shown;
+    -- vo=gpu also needs hdr-compute-peak=no on MoltenVK to avoid HDR10/HLG compute-shader blue screen.
+    mp.set_property("options/vo", "gpu")
+    mp.set_property("options/hdr-compute-peak", "no")
+end
 local proxy_script = utils.join_path(script_dir, "mpv_iptv_proxy.py")
 local mpv_pid = mp.get_property_number("pid") or 0
 
@@ -228,7 +242,7 @@ local function apply_options(url, port)
     mp.set_property("file-local-options/demuxer-readahead-secs", "22")
     mp.set_property("file-local-options/demuxer-hysteresis-secs", "2")
     mp.set_property("file-local-options/cache-pause-initial", "yes")
-    mp.set_property("file-local-options/cache-pause-wait", "0")
+    mp.set_property("file-local-options/cache-pause-wait", "1")
     mp.set_property("file-local-options/network-timeout", "12")
     mp.set_property("file-local-options/user-agent", UA)
 
@@ -247,35 +261,14 @@ local function apply_options(url, port)
         sid_overridden = false
     end
 
-    -- Cross-platform hardware decoding; keep native video-sync=audio by default
-    -- so high-refresh/VRR displays don't trigger display-resample startup slow-motion.
+    -- Cross-platform smooth decoding & refresh sync when mpv.conf leaves them at default
     if (mp.get_property("options/hwdec") or "no") == "no" then
         mp.set_property("file-local-options/hwdec", "auto-safe")
     end
-    if opts.smooth_motion and (mp.get_property("options/video-sync") or "audio") == "audio" then
-        if platform == "darwin" then
-            if (mp.get_property("options/macos-render-timer") or "callback") == "callback" then
-                mp.set_property("file-local-options/macos-render-timer", "feedback")
-            end
-            if (mp.get_property("options/vulkan-swap-mode") or "auto") == "auto" then
-                mp.set_property("file-local-options/vulkan-swap-mode", "fifo")
-            end
-            if (mp.get_property_number("options/swapchain-depth") or 2) < 3 then
-                mp.set_property("file-local-options/swapchain-depth", "3")
-            end
-            if math.abs((mp.get_property_number("options/audio-buffer") or 0.2) - 0.2) < 0.01 then
-                mp.set_property("file-local-options/audio-buffer", "0.5")
-            end
-            if math.abs((mp.get_property_number("options/video-sync-max-audio-change") or 0.125) - 0.125) < 0.001 then
-                mp.set_property("file-local-options/video-sync-max-audio-change", "0.01")
-            end
-            if (mp.get_property_number("options/autosync") or 0) == 0 then
-                mp.set_property("file-local-options/autosync", "30")
-            end
-        end
+    if (mp.get_property("options/video-sync") or "audio") == "audio" then
         mp.set_property("file-local-options/video-sync", "display-resample")
         mp.set_property("file-local-options/interpolation", "yes")
-        mp.set_property("file-local-options/tscale", (platform == "darwin") and "mitchell" or "oversample")
+        mp.set_property("file-local-options/tscale", "oversample")
     end
 end
 
@@ -432,6 +425,8 @@ end)
 -- Live Request Packet Monitor (F10: On-screen ASS OSD | Alt+O: Web Dashboard)
 -- ---------------------------------------------------------------------------
 local osd_overlay = mp.create_osd_overlay("ass-events")
+osd_overlay.res_x = 1280
+osd_overlay.res_y = 720
 local monitor_on = false
 local monitor_timer = nil
 local monitor_busy = false
@@ -503,6 +498,16 @@ local function utf8_tail(s, max_bytes)
     return ".." .. s:sub(idx)
 end
 
+local last_monitor_osd = nil
+
+local function set_monitor_osd(text)
+    if text ~= last_monitor_osd then
+        last_monitor_osd = text
+        osd_overlay.data = text
+        osd_overlay:update()
+    end
+end
+
 local function render_osd(data)
     if not monitor_on then
         return
@@ -519,7 +524,7 @@ local function render_osd(data)
 
     local lines = {}
     table.insert(lines, string.format(
-        "{\\an7\\fn%s\\fs14\\bord1.5\\shad0\\1c&HFFFFFF&\\3c&H101010&\\b1}"
+        "{\\an7\\fn%s\\fs13\\bord0.8\\shad0\\1c&HFFFFFF&\\3c&H101010&\\b1}"
         .. "IPTV Proxy (mpv_iptv_proxy)  127.0.0.1:%s  |  Upstream: %s  |  Web: http://127.0.0.1:%s/__ui{\\b0}",
         osd_font, tostring(data.port or "?"), ass_esc(data.upstream_proxy or "direct"), tostring(data.port or "?")
     ))
@@ -545,8 +550,7 @@ local function render_osd(data)
         ))
     end
 
-    osd_overlay.data = table.concat(lines, "\\N")
-    osd_overlay:update()
+    set_monitor_osd(table.concat(lines, "\\N"))
 end
 
 local function poll_monitor()
@@ -555,15 +559,14 @@ local function poll_monitor()
     end
     local port = active_monitor_port()
     if not port then
-        osd_overlay.data = "{\\an7\\fs16\\bord1.5\\1c&H57A6FF&}IPTV Proxy 未启动（仅在播放 http(s) 流时自动启动）"
-        osd_overlay:update()
+        set_monitor_osd("{\\an7\\fs14\\bord0.8\\1c&H57A6FF&}IPTV Proxy 未启动（仅在播放 http(s) 流时自动启动）")
         return
     end
     monitor_busy = true
     mp.command_native_async({
         name = "subprocess",
         args = {curl_bin, "-s", "--max-time", "1",
-                string.format("http://127.0.0.1:%d/__events?limit=12", port)},
+                string.format("http://127.0.0.1:%d/__events?limit=8", port)},
         playback_only = false,
         capture_stdout = true,
         capture_stderr = false,
@@ -581,6 +584,7 @@ end
 
 local function stop_monitor()
     monitor_on = false
+    last_monitor_osd = nil
     if monitor_timer then
         monitor_timer:kill()
         monitor_timer = nil
@@ -594,8 +598,9 @@ local function toggle_monitor()
         mp.osd_message("已关闭请求包监控 (F10)", 1.5)
     else
         monitor_on = true
+        last_monitor_osd = nil
         poll_monitor()
-        monitor_timer = mp.add_periodic_timer(0.5, poll_monitor)
+        monitor_timer = mp.add_periodic_timer(1.5, poll_monitor)
     end
 end
 

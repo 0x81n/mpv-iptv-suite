@@ -703,8 +703,17 @@ class Session:
         with self.cache_lock:
             existing = self.map.get(key)
             if existing and existing[0] != absu and not ap.query:
-                tag = hashlib.md5(absu.encode("utf-8", "replace")).hexdigest()[:6]
-                key = "%s__%s" % (tag, key)
+                same_rotated = (
+                    existing[1] < self.token_gen
+                    and (
+                        not self.main
+                        or re.sub(r"[0-9a-fA-F]{16,}", "<t>", urllib.parse.urlsplit(existing[0]).path)
+                        == re.sub(r"[0-9a-fA-F]{16,}", "<t>", ap.path)
+                    )
+                )
+                if not same_rotated:
+                    tag = hashlib.md5(absu.encode("utf-8", "replace")).hexdigest()[:6]
+                    key = "%s__%s" % (tag, key)
             self.map[key] = (absu, self.token_gen, from_seg_host)
             self.map.move_to_end(key)
             if len(self.map) > MAP_MAX:
@@ -943,7 +952,8 @@ def _prefetch(sess, pl_name, segs):
         return
     start = max(0, len(ts) - 10) if len(ts) >= 10 else 0
     for n in ts[start:max(start, len(ts) - 1)][:PREFETCH]:
-        POOL.submit(sess.get_segment, n, False)
+        if sess._cache_get(n) is None:
+            POOL.submit(sess.get_segment, n, False)
 
 
 _sessions = {}

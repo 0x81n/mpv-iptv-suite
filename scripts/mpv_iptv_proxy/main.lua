@@ -94,6 +94,31 @@ local function is_hls_url(url)
     return type(url) == "string" and url:lower():find("m3u8", 1, true) ~= nil
 end
 
+local function is_local_direct_stream(url)
+    if type(url) ~= "string" or is_hls_url(url) then
+        return false
+    end
+    local auth = url:match("^[Hh][Tt][Tt][Pp][Ss]?://([^/]+)")
+    if not auth then
+        return false
+    end
+    auth = auth:gsub("^.-@", "")
+    local host = auth:match("^%[([^%]]+)%]") or auth:match("^([^:]+)")
+    if not host then
+        return false
+    end
+    host = host:lower()
+    if host == "localhost" or host:sub(-6) == ".local" or host == "::1" then
+        return true
+    end
+    local a, b = host:match("^(%d+)%.(%d+)%.%d+%.%d+$")
+    if a then
+        a, b = tonumber(a), tonumber(b)
+        return a == 127 or a == 10 or (a == 192 and b == 168) or (a == 172 and b >= 16 and b <= 31)
+    end
+    return false
+end
+
 local function read_port_file()
     local f = io.open(port_file, "r")
     if not f then
@@ -226,8 +251,9 @@ local function apply_options(url, port)
     active_is_hls = hls
     played_ok = false
 
+    local local_direct = is_local_direct_stream(url)
     local cur_proxy = mp.get_property("http-proxy") or ""
-    if port and cur_proxy == "" then
+    if port and cur_proxy == "" and not local_direct then
         mp.set_property("file-local-options/http-proxy", "http://127.0.0.1:" .. tostring(port))
         if is_https_url(url) then
             -- Rewrite https:// entry to local HTTP endpoint so proxy can unwrap TLS,
@@ -237,12 +263,15 @@ local function apply_options(url, port)
         end
     end
 
-    -- Minimal buffering & timeout options (for empty mpv.conf)
-    mp.set_property("file-local-options/cache", "yes")
-    mp.set_property("file-local-options/demuxer-readahead-secs", "22")
-    mp.set_property("file-local-options/demuxer-hysteresis-secs", "2")
-    mp.set_property("file-local-options/cache-pause-initial", "yes")
-    mp.set_property("file-local-options/cache-pause-wait", "1")
+    if not local_direct then
+        -- Minimal buffering & timeout options (for empty mpv.conf);
+        -- skip on LAN push streams (e.g. udpxy /rtp/) to prevent backpressure & audio PTS gaps.
+        mp.set_property("file-local-options/cache", "yes")
+        mp.set_property("file-local-options/demuxer-readahead-secs", "22")
+        mp.set_property("file-local-options/demuxer-hysteresis-secs", "2")
+        mp.set_property("file-local-options/cache-pause-initial", "yes")
+        mp.set_property("file-local-options/cache-pause-wait", "1")
+    end
     mp.set_property("file-local-options/network-timeout", "12")
     mp.set_property("file-local-options/user-agent", UA)
 
@@ -293,7 +322,7 @@ mp.add_hook("on_load", 50, function(hook)
     end
 
     local cur_proxy = mp.get_property("http-proxy") or ""
-    if cur_proxy ~= "" then
+    if cur_proxy ~= "" or is_local_direct_stream(url) then
         apply_options(url, nil)
         return
     end

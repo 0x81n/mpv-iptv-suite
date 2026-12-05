@@ -376,7 +376,8 @@ local function start_watchdog()
         end
         if last_watch_pos and math.abs(pos - last_watch_pos) < 0.05 then
             stall_secs = stall_secs + 3
-            if stall_secs >= 20 then
+            local stall_limit = active_is_hls and 20 or 9
+            if stall_secs >= stall_limit then
                 if mp.get_time() - last_start_time > 30 then
                     retry_count = 0
                 end
@@ -391,7 +392,7 @@ local function start_watchdog()
                 reconnect_target_url = target_url
                 internal_reload_url = target_url
                 stop_watchdog()
-                msg.warn(string.format("playback stalled >=20s, reloading (attempt %d/5)...", retry_count))
+                msg.warn(string.format("playback stalled >=%ds, reloading (attempt %d/5)...", stall_limit, retry_count))
                 mp.osd_message("直播流卡死，正在自动重连...", 2.5)
                 mp.commandv("loadfile", target_url, "replace")
             end

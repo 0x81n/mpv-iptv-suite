@@ -390,7 +390,7 @@ class KeepAlivePool:
 _pool = KeepAlivePool()
 
 
-def fetch_ex(url, timeout=10, retries=2, referer=None, no_cache=False):
+def fetch_ex(url, timeout=10, retries=2, referer=None, no_cache=False, retry_403=False):
     headers = {}
     if referer:
         headers["Referer"] = referer
@@ -404,12 +404,13 @@ def fetch_ex(url, timeout=10, retries=2, referer=None, no_cache=False):
             return _pool.get_bytes(url, headers=headers, timeout=timeout)
         except UpstreamHTTPError as e:
             last = e
-            if 400 <= e.code < 500:
+            if 400 <= e.code < 500 and not (retry_403 and e.code == 403):
                 raise
         except Exception as e:
             last = e
         if i + 1 < retries:
-            time.sleep(0.15 * (2 ** i))
+            delay = (0.5 * (i + 1)) if (isinstance(last, UpstreamHTTPError) and last.code == 403) else (0.15 * (2 ** i))
+            time.sleep(delay)
     if isinstance(last, UpstreamHTTPError):
         raise last
     raise RuntimeError(str(last))
@@ -457,6 +458,9 @@ class Session:
         self.prefetched_pls = set()
         self.main_ready = threading.Event()
         self._warm_started = False
+        self.recent_master = None  # (ts, data, final_url, reused)
+        self.pinned_url = ""       # 302 跳转后锁定的实际列表地址，避免每次轮询重撞限流入口
+        self.seen_segs = OrderedDict()
 
     def touch(self):
         self.last_access = time.time()
@@ -474,6 +478,7 @@ class Session:
                 self.prefetched_pls.clear()
             self._warm_started = False
             self.main_ready.clear()
+        self.pinned_url = final_url
         self.ts = time.time()
         if playlist_text:
             self._detect_main(playlist_text, final_url)
@@ -532,14 +537,15 @@ class Session:
             now = time.time()
             if min_gen is not None and self.token_gen > min_gen:
                 return True
-            cooldown = 3.0 if force else 8.0
+            cooldown = 1.5 if force else 8.0
             if now - self.last_refresh < cooldown:
                 return False
             self.last_refresh = now
             log("刷新 token [%s]%s" % (self.sid, (" (%s)" % reason) if reason else ""))
             t_ref = time.time()
             try:
-                data, final, _, reused = fetch_ex(self.origin, 8, 2, no_cache=True)
+                data, final, _, reused = fetch_ex(self.origin, 8, 2, no_cache=True, retry_403=True)
+                self.recent_master = (time.time(), data, final, reused)
                 record_event(
                     "REFRESH", "index.m3u8", code=200,
                     host=urllib.parse.urlsplit(final).netloc,
@@ -548,9 +554,11 @@ class Session:
                     note=reason or "refresh",
                 )
             except Exception as e:
+                code = e.code if isinstance(e, UpstreamHTTPError) else 0
+                ehost = (urllib.parse.urlsplit(e.url).netloc if isinstance(e, UpstreamHTTPError) else "") or urllib.parse.urlsplit(self.origin).netloc
                 log("刷新失败 %s: %s" % (self.sid, e))
-                record_event("ERR", "index.m3u8", code=0,
-                             host=urllib.parse.urlsplit(self.origin).netloc,
+                record_event("ERR", "index.m3u8", code=code,
+                             host=ehost,
                              ms=(time.time() - t_ref) * 1000, note=str(e)[:40])
                 return False
             text = data.decode("utf-8", "replace")
@@ -634,7 +642,7 @@ class Session:
             for ini in inits:
                 if self._cache_get(ini) is None:
                     POOL.submit(self.get_segment, ini, False)
-            _prefetch(self, self.main, segs)
+            _prefetch(self, self.main, segs, raw=raw)
         finally:
             self.main_ready.set()
 
@@ -681,7 +689,7 @@ class Session:
             entry2 = self.upstream_for(name)
             tgt = (
                 entry2[0] if (entry2 and entry2[1] >= self.token_gen)
-                else self._rebuild(upstream or name, name, from_seg_host=False)
+                else (self.pinned_url or self._rebuild(upstream or name, name, from_seg_host=False))
             )
             ndata, nfinal, _, nreused = fetch_ex(tgt, 8, 2, no_cache=True)
         except Exception:
@@ -940,18 +948,33 @@ class Session:
         return "\n".join(out) + "\n", segs
 
 
-def _prefetch(sess, pl_name, segs):
+def _prefetch(sess, pl_name, segs, raw=""):
     if PREFETCH <= 0:
         return
-    with sess.cache_lock:
-        if pl_name in sess.prefetched_pls:
-            return
-        sess.prefetched_pls.add(pl_name)
     ts = [x for x in segs if x.lower().endswith(SEG_EXTS)]
     if not ts:
         return
-    start = max(0, len(ts) - 10) if len(ts) >= 10 else 0
-    for n in ts[start:max(start, len(ts) - 1)][:PREFETCH]:
+    with sess.cache_lock:
+        first_visit = pl_name not in sess.prefetched_pls
+        if first_visit:
+            sess.prefetched_pls.add(pl_name)
+        new_ts = [n for n in ts if n not in sess.seen_segs]
+        for n in ts:
+            sess.seen_segs[n] = True
+            sess.seen_segs.move_to_end(n)
+        while len(sess.seen_segs) > 200:
+            sess.seen_segs.popitem(last=False)
+
+    if first_visit:
+        start = max(0, len(ts) - 10) if len(ts) >= 10 else 0
+        targets = ts[start:max(start, len(ts) - 1)][:PREFETCH]
+    elif "#EXT-X-ENDLIST" not in raw and new_ts:
+        # 直播列表每次滚动出新分片时立即后台预取尾部新分片，与播放器拉取并行
+        targets = new_ts[-2:]
+    else:
+        return
+
+    for n in targets:
         if sess._cache_get(n) is None:
             POOL.submit(sess.get_segment, n, False)
 
@@ -1287,7 +1310,7 @@ class Handler(BaseHTTPRequestHandler):
             sess._scan_seg_host(raw, final, is_main=is_main)
             text, segs = sess.rewrite(raw, final)
             if is_main:
-                _prefetch(sess, name, segs)
+                _prefetch(sess, name, segs, raw=raw)
             return self._send(200, text.encode("utf-8"),
                               "application/vnd.apple.mpegurl", head_only=head_only)
 
@@ -1307,30 +1330,144 @@ class Handler(BaseHTTPRequestHandler):
             ctype = "video/mp2t"
         return self._send(200, body, ctype, head_only=head_only)
 
+    def _serve_playlist(self, sess, p, data, final, reused, t0, head_only, note=None, allow_stale_check=True):
+        """重写并下发 m3u8 播放列表，同时触发预温/预取与监控记录。"""
+        pl_name = os.path.basename(p.path) or "master.m3u8"
+        raw = data.decode("utf-8", "replace")
+        if allow_stale_check and not sess.main and "#EXT-X-STREAM-INF" not in raw:
+            recovered = sess.check_stale_and_recover(pl_name, raw, final)
+            if recovered is not None:
+                data, final, reused = recovered
+                raw = data.decode("utf-8", "replace")
+                note = note or "stale-recovered"
+        with sess.lock:
+            sess.set_token_state(final, raw)
+            do_warm = bool(sess.main and not sess._warm_started)
+            if do_warm:
+                sess._warm_started = True
+        text, segs = sess.rewrite(raw, final)
+        if do_warm:
+            POOL.submit(sess.warm_main)
+        elif not sess.main:
+            _prefetch(sess, pl_name, segs, raw=raw)
+        record_event(
+            "MASTER", os.path.basename(p.path) or "index.m3u8", code=200,
+            host=urllib.parse.urlsplit(final).netloc,
+            conn="keepalive" if reused else "new",
+            size=len(data), ms=(time.time() - t0) * 1000,
+            note=note or ("main=" + sess.main if sess.main else "%d segs" % len(segs)),
+        )
+        log("playlist [%s] %d segs <- %s%s" % (
+            sess.sid, len(segs), urllib.parse.urlsplit(final).netloc,
+            ("  main=" + sess.main) if sess.main else ""))
+        return self._send(200, text.encode("utf-8"),
+                          "application/vnd.apple.mpegurl", head_only=head_only)
+
+    @staticmethod
+    def _pop_recent_master(sess, max_age=1.5):
+        with sess.lock:
+            cur = sess.recent_master
+            if cur and (time.time() - cur[0]) <= max_age:
+                sess.recent_master = None
+                return cur
+        return None
+
+    def _recover_pinned(self, sess, p, t0, head_only, reason, min_gen=None):
+        with sess.lock:
+            if min_gen is None or sess.token_gen == min_gen:
+                sess.pinned_url = ""
+        if sess.refresh(force=True, reason=reason, min_gen=min_gen):
+            rm = self._pop_recent_master(sess, max_age=5.0)
+            if rm is not None:
+                _, data, rfinal, rreused = rm
+                return self._serve_playlist(
+                    sess, p, data, rfinal, rreused, t0, head_only,
+                    note="pinned-refreshed", allow_stale_check=False,
+                )
+            with sess.lock:
+                new_pinned = sess.pinned_url
+            if new_pinned:
+                try:
+                    data, rfinal, _, rreused = fetch_ex(new_pinned, 8, 2, no_cache=True)
+                    return self._serve_playlist(
+                        sess, p, data, rfinal, rreused, t0, head_only,
+                        note="pinned-refreshed", allow_stale_check=False,
+                    )
+                except Exception:
+                    pass
+        return None
+
     def _proxy(self, p, head_only=False):
         url = urllib.parse.urlunsplit(p)
-        req_hdrs = {"Range": self.headers["Range"]} if self.headers.get("Range") else None
+        raw_range = (self.headers.get("Range") or "").strip()
+        # libmpv/ffmpeg 默认对所有流带 Range: bytes=0-；视为整文件请求以免绕过 pinned_url 与 recent_master 复用
+        req_hdrs = {"Range": raw_range} if (raw_range and raw_range.lower() != "bytes=0-") else None
+        t0 = time.time()
+
+        existing_sess = None
+        pinned_url = ""
+        pinned_gen = None
+        if not head_only and not req_hdrs:
+            sid = hashlib.md5(url.encode()).hexdigest()[:12]
+            with _sessions_lock:
+                existing_sess = _sessions.get(sid)
+            if existing_sess is not None:
+                existing_sess.touch()
+                # 若 refresh() 1.5s 内刚从同一入口拿回最新列表，直接复用
+                rm = self._pop_recent_master(existing_sess)
+                if rm is not None:
+                    _, data, final, reused = rm
+                    return self._serve_playlist(
+                        existing_sess, p, data, final, reused, t0, head_only,
+                        note="reused-refresh", allow_stale_check=False,
+                    )
+                with existing_sess.lock:
+                    pinned_url = existing_sess.pinned_url
+                    pinned_gen = existing_sess.token_gen
+
+        # 已拿到 302 后的实际列表地址时优先直接轮询 pinned_url，避免每次 4s 轮询重撞限流入口
+        fetch_url = pinned_url or url
+        using_pinned = bool(pinned_url and pinned_url != url)
         resp = release = final = None
         reused = False
-        t0 = time.time()
-        for i in range(3):
+        max_tries = 2
+        for i in range(max_tries):
             try:
-                resp, final, release, reused = _pool.open_stream(url, headers=req_hdrs, timeout=10)
+                resp, final, release, reused = _pool.open_stream(fetch_url, headers=req_hdrs, timeout=10)
                 break
             except UpstreamHTTPError as e:
-                record_event("RETRY" if (e.code >= 500 and i < 2) else "ERR",
+                ehost = urllib.parse.urlsplit(e.url).netloc or urllib.parse.urlsplit(fetch_url).netloc
+                if using_pinned:
+                    record_event("RETRY", os.path.basename(p.path) or p.netloc, code=e.code,
+                                 host=ehost, ms=(time.time() - t0) * 1000, note="pinned->refresh")
+                    recovered = self._recover_pinned(
+                        existing_sess, p, t0, head_only, "master %d" % e.code, min_gen=pinned_gen)
+                    if recovered is not None:
+                        return recovered
+                    return self._send(e.code, str(e).encode(), "text/plain", head_only=head_only)
+
+                is_last = (i == max_tries - 1) or (400 <= e.code < 500 and e.code != 403)
+                record_event("ERR" if is_last else "RETRY",
                              os.path.basename(p.path) or p.netloc, code=e.code,
-                             host=p.netloc, ms=(time.time() - t0) * 1000)
-                if 400 <= e.code < 500:
+                             host=ehost, ms=(time.time() - t0) * 1000,
+                             note=("m3u8 %d/%d" % (i + 1, max_tries)) if not is_last else "")
+                if is_last:
                     return self._send(e.code, str(e).encode(), "text/plain", head_only=head_only)
-                if i == 2:
-                    return self._send(e.code, str(e).encode(), "text/plain", head_only=head_only)
+                time.sleep(0.5 * (i + 1))
+                continue
             except Exception as e:
-                record_event("RETRY" if i < 2 else "ERR",
+                cur_host = urllib.parse.urlsplit(fetch_url).netloc
+                is_last = (i == max_tries - 1)
+                record_event("RETRY" if not is_last else "ERR",
                              os.path.basename(p.path) or p.netloc, code=0,
-                             host=p.netloc, ms=(time.time() - t0) * 1000, note=str(e)[:36])
-                if i == 2:
-                    log("转发失败 %s: %s" % (url[:60], e))
+                             host=cur_host, ms=(time.time() - t0) * 1000, note=str(e)[:36])
+                if is_last:
+                    if using_pinned:
+                        recovered = self._recover_pinned(
+                            existing_sess, p, t0, head_only, "master err", min_gen=pinned_gen)
+                        if recovered is not None:
+                            return recovered
+                    log("转发失败 %s: %s" % (fetch_url[:60], e))
                     return self._send(502, str(e).encode(), "text/plain", head_only=head_only)
             time.sleep(0.15 * (2 ** i))
 
@@ -1406,30 +1543,8 @@ class Handler(BaseHTTPRequestHandler):
             if release:
                 release(ok)
 
-        raw = data.decode("utf-8", "replace")
         sess = session_for(url)
-        with sess.lock:
-            sess.set_token_state(final, raw)
-            do_warm = bool(sess.main and not sess._warm_started)
-            if do_warm:
-                sess._warm_started = True
-        text, segs = sess.rewrite(raw, final)
-        if do_warm:
-            POOL.submit(sess.warm_main)
-        elif not sess.main:
-            _prefetch(sess, os.path.basename(p.path) or "master.m3u8", segs)
-        record_event(
-            "MASTER", os.path.basename(p.path) or "index.m3u8", code=200,
-            host=urllib.parse.urlsplit(final).netloc,
-            conn="keepalive" if reused else "new",
-            size=len(data), ms=(time.time() - t0) * 1000,
-            note="main=" + sess.main if sess.main else "%d segs" % len(segs),
-        )
-        log("playlist [%s] %d segs <- %s%s" % (
-            sess.sid, len(segs), urllib.parse.urlsplit(final).netloc,
-            ("  main=" + sess.main) if sess.main else ""))
-        return self._send(200, text.encode("utf-8"),
-                          "application/vnd.apple.mpegurl", head_only=head_only)
+        return self._serve_playlist(sess, p, data, final, reused, t0, head_only)
 
     def do_CONNECT(self):
         host_raw, sep, port_str = self.path.rpartition(":")

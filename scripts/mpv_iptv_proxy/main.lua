@@ -59,6 +59,7 @@ local wait_callbacks = {}
 local active_url = nil
 local active_title = nil
 local active_is_hls = false
+local active_is_live = false
 local pending_reconnect_title = nil
 local reconnect_target_url = nil
 local internal_reload_url = nil
@@ -92,6 +93,16 @@ end
 
 local function is_hls_url(url)
     return type(url) == "string" and url:lower():find("m3u8", 1, true) ~= nil
+end
+
+local function is_live_push_url(url)
+    if type(url) ~= "string" then
+        return false
+    end
+    local low = url:lower()
+    return low:find("/rtp/", 1, true) ~= nil
+        or low:find("/udp/", 1, true) ~= nil
+        or low:find("/rtsp/", 1, true) ~= nil
 end
 
 local function is_local_direct_stream(url)
@@ -249,6 +260,7 @@ local function apply_options(url, port)
     end
     pending_reconnect_title = nil
     active_is_hls = hls
+    active_is_live = hls or is_live_push_url(url)
     played_ok = false
 
     local local_direct = is_local_direct_stream(url)
@@ -313,6 +325,7 @@ mp.add_hook("on_load", 50, function(hook)
         active_url = nil
         active_title = nil
         active_is_hls = false
+        active_is_live = false
         pending_reconnect_title = nil
         reconnect_target_url = nil
         internal_reload_url = nil
@@ -350,7 +363,7 @@ end
 local function start_watchdog()
     stop_watchdog()
     watchdog_timer = mp.add_periodic_timer(3, function()
-        if not active_url or not active_is_hls or not played_ok then
+        if not active_url or not active_is_live or not played_ok then
             return
         end
         if mp.get_property_bool("idle-active") or mp.get_property_bool("pause") then
@@ -404,15 +417,24 @@ mp.register_event("file-loaded", function()
     end
     if active_url and not active_is_hls and mp.get_property("file-format") == "hls" then
         active_is_hls = true
+        active_is_live = true
+    elseif active_url and not active_is_hls then
+        local seekable = mp.get_property_bool("seekable")
+        local dur = mp.get_property_number("duration") or 0
+        if seekable == false then
+            active_is_live = true
+        elseif seekable == true and dur > 0 then
+            active_is_live = false
+        end
     end
-    if active_url and active_is_hls then
+    if active_url and active_is_live then
         start_watchdog()
     end
 end)
 
 mp.register_event("end-file", function(ev)
     stop_watchdog()
-    if not active_url or not active_is_hls then
+    if not active_url or not active_is_live then
         return
     end
     if ev.reason ~= "eof" and ev.reason ~= "error" then
@@ -441,6 +463,7 @@ mp.register_event("end-file", function(ev)
 
     msg.warn(string.format("stream ended (%s), reconnecting in %.1fs (attempt %d/5)...",
         tostring(ev.reason), delay, retry_count))
+    mp.osd_message(string.format("直播流中断，%.1fs 后自动重连 (%d/5)...", delay, retry_count), delay + 0.5)
 
     cancel_reconnect()
     reconnect_timer = mp.add_timeout(delay, function()
